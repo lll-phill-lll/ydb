@@ -9,6 +9,7 @@
 #include <yql/essentials/core/yql_type_helpers.h>
 #include <yql/essentials/providers/common/provider/yql_provider.h>
 #include <yql/essentials/utils/log/log.h>
+#include <util/generic/algorithm.h>
 
 namespace NYql::NDq {
 
@@ -1564,23 +1565,13 @@ TExprBase DqBuildHashJoin(
     const auto leftStructType = GetSequenceItemType(leftIn, false, ctx)->Cast<TStructExprType>();
     const auto rightStructType = GetSequenceItemType(rightIn, false, ctx)->Cast<TStructExprType>();
 
-    bool typesBlockBlockHashJoin = false;
-    for (const auto* item : leftStructType->GetItems()) {
-        typesBlockBlockHashJoin = typesBlockBlockHashJoin || BlocksBlockHashJoin(item->GetItemType());
-    }
-    for (const auto* item : rightStructType->GetItems()) {
-        typesBlockBlockHashJoin = typesBlockBlockHashJoin || BlocksBlockHashJoin(item->GetItemType());
-    }
-
-    // If block hash join was requested but some column type is not supported by it
-    // (List/Dict/Variant/Resource), fall back to the scalar hash join instead of
-    // GraceJoinCore whenever the scalar hash join can handle the join.
-    // The scalar hash join shares the block hash join plan shape (no key remapping,
-    // DqPhy*HashJoin node producing structs), so keep useBlockHashJoin set for it.
-    bool forceScalarHashJoin = false;
-    if (useBlockHashJoin && typesBlockBlockHashJoin) {
-        forceScalarHashJoin = DqCanUseScalarHashJoin(join, ctx);
-        useBlockHashJoin = forceScalarHashJoin;
+    const auto hasBlockUnsupportedColumn = [](const TStructExprType* type) {
+        return AnyOf(type->GetItems(), [](const TItemExprType* item) { return BlocksBlockHashJoin(item->GetItemType()); });
+    };
+    bool useScalarHashJoinFallback = false;
+    if (useBlockHashJoin && (hasBlockUnsupportedColumn(leftStructType) || hasBlockUnsupportedColumn(rightStructType))) {
+        useScalarHashJoinFallback = DqCanUseScalarHashJoin(join, ctx);
+        useBlockHashJoin = useScalarHashJoinFallback;
     }
 
     const auto& leftItems = leftStructType->GetItems();
@@ -1952,7 +1943,7 @@ TExprBase DqBuildHashJoin(
                         .Add(joinSettings)
                         .Build()
                     .Done().Ptr();
-                if (forceScalarHashJoin) {
+                if (useScalarHashJoinFallback) {
                     hashJoin = ctx.RenameNode(*hashJoin, TDqPhyScalarHashJoin::CallableName());
                 } else if (useScalarHashJoin && DqCanUseScalarHashJoin(join, ctx)) {
                     hashJoin = ctx.RenameNode(*hashJoin, TDqPhyHashJoin::CallableName());

@@ -1107,29 +1107,32 @@ Y_UNIT_TEST_SUITE(KqpRboYql) {
             UNIT_ASSERT_C(upsertResult.IsSuccess(), upsertResult.GetIssues().ToString());
         }
 
-        // List join key is not supported by the block hash join, the join must fall back
-        // to the scalar hash join instead of GraceJoinCore.
-        const TString query = R"(
-            PRAGMA YqlSelect = 'force';
-            PRAGMA ydb.HashJoinMode = 'grace';
+        const auto check = [&](const TString& on, const TString& expected) {
+            const TString query = TStringBuilder() << R"(
+                PRAGMA YqlSelect = 'force';
+                PRAGMA ydb.HashJoinMode = 'grace';
 
-            SELECT l.id AS lid, r.id AS rid
-            FROM (SELECT id, AsList(id) AS items FROM `/Root/t1`) AS l
-            INNER JOIN (SELECT id, AsList(id) AS items FROM `/Root/t2`) AS r
-                ON l.items = r.items
-            ORDER BY lid;
-        )";
+                SELECT l.id AS lid, r.id AS rid
+                FROM (SELECT id, AsList(id) AS items FROM `/Root/t1`) AS l
+                INNER JOIN (SELECT id, AsList(id) AS items FROM `/Root/t2`) AS r
+                    ON )" << on << R"(
+                ORDER BY lid;
+            )";
 
-        const auto explainResult = session.ExplainDataQuery(query).GetValueSync();
-        UNIT_ASSERT_C(explainResult.IsSuccess(), explainResult.GetIssues().ToString());
-        const TString ast(explainResult.GetAst());
-        UNIT_ASSERT_C(ast.Contains("ScalarHashJoin"), ast);
-        UNIT_ASSERT_C(!ast.Contains("GraceJoinCore"), ast);
-        UNIT_ASSERT_C(!ast.Contains("BlockHashJoinCore"), ast);
+            const auto explainResult = session.ExplainDataQuery(query).GetValueSync();
+            UNIT_ASSERT_C(explainResult.IsSuccess(), explainResult.GetIssues().ToString());
+            const TString ast(explainResult.GetAst());
+            UNIT_ASSERT_C(ast.Contains("ScalarHashJoin"), ast);
+            UNIT_ASSERT_C(!ast.Contains("GraceJoinCore"), ast);
+            UNIT_ASSERT_C(!ast.Contains("BlockHashJoinCore"), ast);
 
-        const auto queryResult = session.ExecuteDataQuery(query, TTxControl::BeginTx().CommitTx()).GetValueSync();
-        UNIT_ASSERT_C(queryResult.IsSuccess(), queryResult.GetIssues().ToString());
-        UNIT_ASSERT_VALUES_EQUAL(FormatResultSetYson(queryResult.GetResultSet(0)), R"([[2;2];[3;3]])");
+            const auto queryResult = session.ExecuteDataQuery(query, TTxControl::BeginTx().CommitTx()).GetValueSync();
+            UNIT_ASSERT_C(queryResult.IsSuccess(), queryResult.GetIssues().ToString());
+            UNIT_ASSERT_VALUES_EQUAL(FormatResultSetYson(queryResult.GetResultSet(0)), expected);
+        };
+
+        check("l.items = r.items", R"([[2;2];[3;3]])");
+        check("l.items = r.items AND l.id + r.id > 4", R"([[3;3]])");
     }
 
     Y_UNIT_TEST(DontEliminateLeftJoinWhenNoPK) {
